@@ -7,6 +7,9 @@ services:
       - agent/.env
     environment:
       - VIBE_TRADING_TRUST_DOCKER_LOOPBACK=1
+      - HTTP_PROXY=${HTTP_PROXY:-http://host.docker.internal:40809}
+      - HTTPS_PROXY=${HTTPS_PROXY:-http://host.docker.internal:40809}
+      - NO_PROXY=${NO_PROXY:-localhost,127.0.0.1,host.docker.internal,vibe-trading}
       # Ollama runs on the host; from inside the container "localhost" is the
       # container itself, so default to reaching the host via host.docker.internal.
       # Override by exporting OLLAMA_BASE_URL (or setting it in a top-level .env)
@@ -16,6 +19,11 @@ services:
       # Maps host.docker.internal -> host gateway (needed on Linux; harmless on Docker Desktop).
       # Requires Docker Engine >= 20.10 / Compose v2 (host-gateway support).
       - "host.docker.internal:host-gateway"
+    networks:
+      default:
+      sslweb:
+        aliases:
+          - vibe-trading
     volumes:
       - vibe-runs:/app/agent/runs
       - vibe-sessions:/app/agent/sessions
@@ -50,3 +58,7 @@ volumes:
   vibe-home:
   vibe-swarm-runs:
   vibe-uploads:
+
+networks:
+  sslweb:
+    external: true
