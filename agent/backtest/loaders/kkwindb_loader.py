@@ -38,6 +38,7 @@ class DataLoader:
     def __init__(self) -> None:
         self.base_url = os.getenv(_BASE_URL_ENV, _DEFAULT_BASE_URL).strip().rstrip("/")
         self.api_key = os.getenv(_API_KEY_ENV, "").strip()
+        self.last_errors: dict[str, str] = {}
 
     def is_available(self) -> bool:
         return bool(self.base_url and self.api_key)
@@ -52,8 +53,10 @@ class DataLoader:
         fields: Optional[List[str]] = None,
     ) -> Dict[str, pd.DataFrame]:
         validate_date_range(start_date, end_date)
+        self.last_errors = {}
         if interval != "1D":
             logger.warning("kkwindb only supports daily bars; got interval=%s", interval)
+            self.last_errors["interval"] = f"kkwindb only supports daily bars; got interval={interval}"
             return {}
 
         result: Dict[str, pd.DataFrame] = {}
@@ -72,6 +75,7 @@ class DataLoader:
                     result[code] = df
             except Exception as exc:
                 logger.warning("kkwindb failed for %s: %s", code, exc)
+                self.last_errors[code] = f"{type(exc).__name__}: {exc}"
         return result
 
     def _fetch_one(

@@ -86,6 +86,18 @@ def fetch_market_data(
 ) -> dict[str, Any]:
     """Fetch normalized OHLCV data through the repository loader layer."""
     results: dict[str, Any] = {}
+    diagnostics: dict[str, Any] = {
+        "requested": {
+            "codes": codes,
+            "start_date": start_date,
+            "end_date": end_date,
+            "source": source,
+            "interval": interval,
+        },
+        "source_groups": {},
+        "loader_errors": {},
+        "unresolved_reasons": {},
+    }
 
     if source == "auto":
         groups: dict[str, list[str]] = {}
@@ -98,15 +110,23 @@ def fetch_market_data(
     for src, src_codes in groups.items():
         loader_cls = loader_resolver(src)
         loader = loader_cls()
+        diagnostics["source_groups"][src] = src_codes
         try:
             data_map = loader.fetch(src_codes, start_date, end_date, interval=interval)
-        except Exception:
+        except Exception as exc:
             logger.exception(
                 "market-data loader %r failed for %s; codes fall through to _unresolved",
                 src,
                 src_codes,
             )
+            diagnostics["loader_errors"][src] = {
+                "type": type(exc).__name__,
+                "message": str(exc),
+            }
             data_map = {}
+        loader_last_errors = getattr(loader, "last_errors", None)
+        if isinstance(loader_last_errors, dict) and loader_last_errors:
+            diagnostics["loader_errors"][src] = loader_last_errors
         for symbol, df in data_map.items():
             records = df.reset_index().to_dict(orient="records")
             for row in records:
@@ -117,6 +137,22 @@ def fetch_market_data(
     unresolved = [code for code in codes if code not in results]
     if unresolved:
         results["_unresolved"] = unresolved
+        for code in unresolved:
+            inferred = groups if source == "auto" else {source: codes}
+            detected = next((src for src, src_codes in inferred.items() if code in src_codes), source)
+            reason = (
+                "No rows returned by the selected loader. This is not necessarily a connection failure; "
+                "common causes are unsupported symbol format, non-trading dates, a date range newer than "
+                "the provider has loaded, or an empty upstream result."
+            )
+            if detected == "kkwindb":
+                reason += " KKWinDB A-share symbols should be formatted as 600519.SH, 000001.SZ, or 430139.BJ and only daily bars are supported."
+            diagnostics["unresolved_reasons"][code] = {
+                "source": detected,
+                "reason": reason,
+            }
+    if diagnostics["loader_errors"] or diagnostics["unresolved_reasons"]:
+        results["_diagnostics"] = diagnostics
 
     return results
 

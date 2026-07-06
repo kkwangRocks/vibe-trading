@@ -33,16 +33,16 @@ from src.market_data import (
 @pytest.mark.parametrize(
     "code,expected",
     [
-        ("600519.SH", "tencent"),
-        ("000001.SZ", "tencent"),
-        ("430139.BJ", "tencent"),
+        ("600519.SH", "kkwindb"),
+        ("000001.SZ", "kkwindb"),
+        ("430139.BJ", "kkwindb"),
         ("AAPL.US", "yahoo"),
         ("700.HK", "yahoo"),
         ("00700.HK", "yahoo"),
         ("BTC-USDT", "okx"),
         ("ETH/USDT", "ccxt"),
         ("local:my_file", "local"),
-        ("something_weird", "tushare"),  # documented fallback
+        ("something_weird", "kkwindb"),  # documented fallback
     ],
 )
 def test_detect_source(code: str, expected: str) -> None:
@@ -150,6 +150,14 @@ class _PartialLoader:
         return {codes[0]: pd.DataFrame({"close": [1.0]}, index=idx)}
 
 
+class _EmptyLoader:
+    def __init__(self) -> None:
+        pass
+
+    def fetch(self, codes, start_date, end_date, interval="1D"):
+        return {}
+
+
 def test_fetch_explicit_source_normalizes_rows() -> None:
     out = fetch_market_data(
         codes=["AAPL.US"],
@@ -192,6 +200,8 @@ def test_fetch_loader_error_falls_through_to_unresolved() -> None:
         loader_resolver=lambda src: _BadLoader,
     )
     assert out["_unresolved"] == ["X.US"]
+    assert out["_diagnostics"]["loader_errors"]["yahoo"]["type"] == "RuntimeError"
+    assert out["_diagnostics"]["unresolved_reasons"]["X.US"]["source"] == "yahoo"
 
 
 def test_fetch_missing_symbol_listed_as_unresolved() -> None:
@@ -204,6 +214,21 @@ def test_fetch_missing_symbol_listed_as_unresolved() -> None:
     )
     assert "A.US" in out
     assert out["_unresolved"] == ["B.US"]
+    assert out["_diagnostics"]["unresolved_reasons"]["B.US"]["source"] == "yahoo"
+
+
+def test_fetch_kkwindb_unresolved_explains_symbol_format() -> None:
+    out = fetch_market_data(
+        codes=["600519"],
+        start_date="2026-01-01",
+        end_date="2026-01-02",
+        source="kkwindb",
+        loader_resolver=lambda src: _EmptyLoader,
+    )
+    assert out["_unresolved"] == ["600519"]
+    reason = out["_diagnostics"]["unresolved_reasons"]["600519"]["reason"]
+    assert "600519.SH" in reason
+    assert "daily bars" in reason
 
 
 # --------------------------------------------------------------------------

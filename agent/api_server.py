@@ -197,6 +197,10 @@ class DataSourceSettingsResponse(BaseModel):
 
     tushare_token_configured: bool
     tushare_token_hint: Optional[str] = None
+    kkwindb_base_url: Optional[str] = None
+    kkwindb_api_key_configured: bool = False
+    kkwindb_status: str = "unknown"
+    kkwindb_message: str = "KKWinDB health was not checked."
     baostock_supported: bool
     baostock_installed: bool
     baostock_message: str
@@ -987,6 +991,8 @@ LLM_PROVIDER_BY_NAME = {provider.name: provider for provider in LLM_PROVIDERS}
 LLM_REASONING_EFFORTS = {"", "low", "medium", "high", "max"}
 LLM_API_KEY_PLACEHOLDERS = {"", "sk-or-v1-your-key-here", "sk-xxx", "xxx", "gsk_xxx"}
 TUSHARE_TOKEN_PLACEHOLDERS = {"", "your-tushare-token"}
+KKWINDB_API_KEY_PLACEHOLDERS = {"", "your-kkwindb-api-key"}
+KKWINDB_DEFAULT_BASE_URL = "https://kkwindb.kkwang.wang:8443"
 
 
 def _ensure_agent_env_file() -> Path:
@@ -1150,11 +1156,63 @@ def _baostock_installed() -> bool:
     return importlib.util.find_spec("baostock") is not None
 
 
+def _check_kkwindb_health(values: Dict[str, str]) -> tuple[str, str]:
+    """Return a small live KKWinDB health result without exposing credentials."""
+    import json as _json
+    import urllib.parse
+    import urllib.request
+
+    base_url = values.get("KKWINDB_BASE_URL", KKWINDB_DEFAULT_BASE_URL).strip().rstrip("/")
+    api_key = values.get("KKWINDB_API_KEY", "").strip()
+    if not base_url:
+        return "unconfigured", "KKWINDB_BASE_URL is empty."
+    if not _is_configured_secret(api_key, KKWINDB_API_KEY_PLACEHOLDERS):
+        return "unconfigured", "KKWINDB_API_KEY is not configured."
+
+    filters = "Stkcd:eq:600519;Trddt:gte:2024-01-02;Trddt:lte:2024-01-05"
+    query = urllib.parse.urlencode(
+        {
+            "columns": "Stkcd,Trddt,Clsprc",
+            "filters": filters,
+            "page": 1,
+            "page_size": 1,
+        }
+    )
+    url = f"{base_url}/api/v1/tables/TRD_Dalyr/rows?{query}"
+    request = urllib.request.Request(
+        url,
+        headers={"Accept": "application/json", "X-Api-Key": api_key},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            status = getattr(response, "status", 200)
+            payload = _json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        return "unhealthy", f"KKWinDB request failed: {type(exc).__name__}: {exc}"
+
+    if status < 200 or status >= 300:
+        return "unhealthy", f"KKWinDB returned HTTP {status}."
+    data = payload.get("data") if isinstance(payload, dict) else None
+    items = data.get("items") if isinstance(data, dict) else None
+    if isinstance(items, list) and items:
+        return "healthy", "KKWinDB API is reachable and returned sample daily data."
+    return "degraded", "KKWinDB API is reachable but the sample query returned no rows."
+
+
 def _build_data_source_settings_response(values: Optional[Dict[str, str]] = None) -> DataSourceSettingsResponse:
     """Build the public data source settings payload."""
     env_values = values if values is not None else _read_settings_env_values()
+    if values is None:
+        env_values = dict(env_values)
+        for key in ("TUSHARE_TOKEN", "KKWINDB_BASE_URL", "KKWINDB_API_KEY"):
+            if os.getenv(key) is not None:
+                env_values[key] = os.getenv(key, "")
     token = env_values.get("TUSHARE_TOKEN", "")
     token_configured = _is_configured_secret(token, TUSHARE_TOKEN_PLACEHOLDERS)
+    kkwindb_base_url = env_values.get("KKWINDB_BASE_URL", KKWINDB_DEFAULT_BASE_URL).strip().rstrip("/")
+    kkwindb_api_key = env_values.get("KKWINDB_API_KEY", "")
+    kkwindb_api_key_configured = _is_configured_secret(kkwindb_api_key, KKWINDB_API_KEY_PLACEHOLDERS)
+    kkwindb_status, kkwindb_message = _check_kkwindb_health(env_values)
     supported = _baostock_supported()
     installed = _baostock_installed()
     if supported:
@@ -1166,6 +1224,10 @@ def _build_data_source_settings_response(values: Optional[Dict[str, str]] = None
     return DataSourceSettingsResponse(
         tushare_token_configured=token_configured,
         tushare_token_hint=None,
+        kkwindb_base_url=kkwindb_base_url or None,
+        kkwindb_api_key_configured=kkwindb_api_key_configured,
+        kkwindb_status=kkwindb_status,
+        kkwindb_message=kkwindb_message,
         baostock_supported=supported,
         baostock_installed=installed,
         baostock_message=baostock_message,

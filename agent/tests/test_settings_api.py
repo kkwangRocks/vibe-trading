@@ -26,6 +26,8 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
                 "MAX_RETRIES=3",
                 "LANGCHAIN_REASONING_EFFORT=max",
                 "TUSHARE_TOKEN=your-tushare-token",
+                "KKWINDB_BASE_URL=https://kkwindb.kkwang.wang:8443",
+                "KKWINDB_API_KEY=your-kkwindb-api-key",
             ]
         )
         + "\n",
@@ -35,6 +37,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(api_server, "ENV_EXAMPLE_PATH", env_example)
     monkeypatch.setattr(api_server, "_baostock_supported", lambda: False)
     monkeypatch.setattr(api_server, "_baostock_installed", lambda: False)
+    monkeypatch.setattr(api_server, "_check_kkwindb_health", lambda values: ("unconfigured", "KKWINDB_API_KEY is not configured."))
     monkeypatch.delenv("API_AUTH_KEY", raising=False)
     return TestClient(api_server.app, client=("127.0.0.1", 50000))
 
@@ -123,6 +126,9 @@ def test_get_data_source_settings_treats_placeholder_as_unconfigured(
     body = response.json()
     assert body["tushare_token_configured"] is False
     assert body["tushare_token_hint"] is None
+    assert body["kkwindb_base_url"] == "https://kkwindb.kkwang.wang:8443"
+    assert body["kkwindb_api_key_configured"] is False
+    assert body["kkwindb_status"] == "unconfigured"
     assert body["baostock_supported"] is False
     assert body["baostock_installed"] is False
     assert not Path(body["env_path"]).is_absolute()
@@ -139,11 +145,13 @@ def test_settings_response_never_exposes_configured_secret_hints(
                 "LANGCHAIN_PROVIDER=openrouter",
                 "OPENROUTER_API_KEY=or-secret-private-value",
                 "TUSHARE_TOKEN=ts-secret-private-token",
+                "KKWINDB_API_KEY=kk-secret-private-token",
             ]
         )
         + "\n",
         encoding="utf-8",
     )
+    monkeypatch.setattr(api_server, "_check_kkwindb_health", lambda values: ("healthy", "KKWinDB API is reachable."))
 
     llm_response = client.get("/settings/llm")
     data_response = client.get("/settings/data-sources")
@@ -156,9 +164,12 @@ def test_settings_response_never_exposes_configured_secret_hints(
     assert llm_body["api_key_hint"] is None
     assert data_body["tushare_token_configured"] is True
     assert data_body["tushare_token_hint"] is None
+    assert data_body["kkwindb_api_key_configured"] is True
+    assert data_body["kkwindb_status"] == "healthy"
     assert "or-secret-private-value" not in llm_response.text
     assert "or-s...alue" not in llm_response.text
     assert "ts-secret-private-token" not in data_response.text
+    assert "kk-secret-private-token" not in data_response.text
     assert "ts-s...oken" not in data_response.text
 
 
