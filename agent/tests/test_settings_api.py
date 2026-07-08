@@ -137,7 +137,7 @@ def test_get_data_source_settings_treats_placeholder_as_unconfigured(
 
 
 def test_settings_response_never_exposes_configured_secret_hints(
-    client: TestClient, tmp_path: Path,
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (tmp_path / ".env").write_text(
         "\n".join(
