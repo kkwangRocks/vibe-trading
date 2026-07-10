@@ -14,7 +14,7 @@ import json
 import logging
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, model_validator, field_validator
@@ -48,6 +48,8 @@ logger = logging.getLogger(__name__)
 
 _VALID_INTERVALS = {"1m", "5m", "15m", "30m", "1H", "4H", "1D"}
 _VALID_ENGINES = {"daily", "options"}
+_PRICE_PANEL_COLUMNS = ("open", "high", "low", "close", "volume", "vwap", "amount")
+_FUND_PREFIX = "fund:"
 
 
 class BacktestConfigSchema(BaseModel):
@@ -371,158 +373,6 @@ def _get_loader(source: str):
         raise
 
 
-def _maybe_audited_loader(
-    loader,
-    *,
-    config: dict,
-    requested_source: str,
-    selected_source: str,
-    codes: List[str],
-    interval: str,
-    fallback_chain: List[str] | None = None,
-):
-    """Wrap a backtest data loader with observe-mode audit metadata."""
-    try:
-        from src.reliability.config import reliability_enabled
-    except Exception:
-        return loader
-
-    if not reliability_enabled():
-        return loader
-
-    try:
-        from src.reliability.data.contracts import DataSetContract
-        from src.reliability.data.loader_wrapper import AuditedDataLoader
-        from src.reliability.data.source_manifest import SourceManifest
-    except Exception:
-        logger.exception("failed to initialize data audit wrapper; using raw loader")
-        return loader
-
-    selected = str(getattr(loader, "name", selected_source))
-    chain = _audit_fallback_chain(requested_source, codes, fallback_chain)
-    asset_class = _audit_asset_class(codes)
-    manifest = SourceManifest(
-        requested_source=requested_source,
-        selected_source=selected,
-        fallback_chain=chain,
-        attempted_sources=[selected],
-        runtime_source=selected,
-        cache_hit=False,
-    )
-    return AuditedDataLoader(
-        loader,
-        source=requested_source,
-        selected_source=selected,
-        source_manifest=manifest,
-        dataset_contract=DataSetContract(
-            dataset_id=f"{selected}:ohlcv:{interval}",
-            asset_class=asset_class,
-            frequency=interval,
-            calendar=str(config.get("calendar") or selected),
-            fields=["open", "high", "low", "close", "volume"],
-            timezone=_audit_timezone(asset_class),
-            corporate_action_policy=config.get("corporate_action_policy"),
-            survivorship_policy=config.get("survivorship_policy"),
-        ),
-        dataset_kind="ohlcv",
-        as_of=_audit_datetime(config.get("as_of")),
-        available_at=_audit_datetime(config.get("available_at")),
-        market_rule_config=_audit_market_rule_config(config, asset_class),
-    )
-
-
-def _attach_loader_audit_to_config(config: dict, loader) -> None:
-    """Attach an audited loader's report refs to config for run-card rendering."""
-    report = getattr(loader, "last_audit_report", None)
-    if report is None:
-        return
-
-    audit_ids = config.setdefault("_data_audit_ids", [])
-    if report.audit_id not in audit_ids:
-        audit_ids.append(report.audit_id)
-
-    refs = config.setdefault("_irr_artifact_refs", [])
-    existing_ids = {
-        ref.get("artifact_id")
-        for ref in refs
-        if isinstance(ref, dict)
-    }
-    for ref in report.artifact_refs:
-        payload = ref.model_dump(mode="json") if hasattr(ref, "model_dump") else dict(ref)
-        if payload.get("artifact_id") not in existing_ids:
-            refs.append(payload)
-            existing_ids.add(payload.get("artifact_id"))
-
-
-def _audit_fallback_chain(
-    source: str,
-    codes: List[str],
-    fallback_chain: List[str] | None = None,
-) -> List[str]:
-    if _audit_explicit_local(source, codes):
-        return ["local"]
-    if fallback_chain:
-        return list(fallback_chain)
-    if codes:
-        market = _detect_market(codes[0])
-        chain = list(FALLBACK_CHAINS.get(market, []))
-        if source in chain:
-            return chain[chain.index(source):]
-    return [source]
-
-
-def _audit_explicit_local(source: str, codes: List[str]) -> bool:
-    normalized = str(source).strip().lower()
-    return normalized in {"local", "local:"} or any(str(code).lower().startswith("local:") for code in codes)
-
-
-def _audit_asset_class(codes: List[str]) -> str:
-    markets = {_detect_market(code) for code in codes} if codes else set()
-    if "a_share" in markets:
-        return "ashare"
-    if "us_equity" in markets:
-        return "us_equity"
-    if "hk_equity" in markets:
-        return "hk_equity"
-    if "crypto" in markets:
-        return "crypto"
-    if "futures" in markets:
-        return "futures"
-    return "other"
-
-
-def _audit_timezone(asset_class: str) -> str:
-    if asset_class == "ashare":
-        return "Asia/Shanghai"
-    if asset_class == "hk_equity":
-        return "Asia/Hong_Kong"
-    return "UTC"
-
-
-def _audit_market_rule_config(config: dict, asset_class: str) -> dict:
-    audit_config = dict(config)
-    audit_config["asset_class"] = asset_class
-    if asset_class == "ashare":
-        audit_config.setdefault("ashare_t1", True)
-        audit_config.setdefault("ashare_limit_up_down", True)
-        audit_config.setdefault("ashare_lot_size", True)
-    return audit_config
-
-
-def _audit_datetime(value: Any):
-    if value in (None, ""):
-        return None
-    try:
-        timestamp = pd.Timestamp(value)
-    except Exception:
-        return None
-    if timestamp.tzinfo is None:
-        timestamp = timestamp.tz_localize("UTC")
-    else:
-        timestamp = timestamp.tz_convert("UTC")
-    return timestamp.to_pydatetime()
-
-
 def _normalize_codes(codes: List[str], source: str) -> List[str]:
     """Normalize symbol strings for a source.
 
@@ -536,6 +386,242 @@ def _normalize_codes(codes: List[str], source: str) -> List[str]:
     if source in ("okx", "ccxt"):
         return [c.replace("/", "-").upper() for c in codes]
     return codes
+
+
+def _columns_required_from_factor_spec(spec: Any) -> list[str]:
+    """Extract ``columns_required`` from supported factor spec shapes.
+
+    Args:
+        spec: Factor metadata as a dict, an Alpha-like object with ``meta``, an
+            object with ``columns_required``, or a raw string alpha id.
+
+    Returns:
+        Declared panel columns, or an empty list when the shape has none.
+    """
+    if isinstance(spec, dict):
+        meta = spec.get("meta")
+        if isinstance(meta, dict):
+            return [str(c) for c in meta.get("columns_required", [])]
+        return [str(c) for c in spec.get("columns_required", [])]
+    meta = getattr(spec, "meta", None)
+    if isinstance(meta, dict):
+        return [str(c) for c in meta.get("columns_required", [])]
+    columns = getattr(spec, "columns_required", None)
+    if columns is not None:
+        return [str(c) for c in columns]
+    return []
+
+
+def _selected_factor_specs(config: dict) -> list[Any]:
+    """Return selected factor metadata configured for the run.
+
+    The current runner has no dedicated factor-zoo execution path, so this
+    accepts the shapes used by callers that already know factor metadata
+    (``selected_factors``/``factors``/``alpha_metas``) and alpha-id lists that
+    can be resolved through the registry.
+
+    Args:
+        config: Backtest config.
+
+    Returns:
+        Factor specs or metadata dictionaries.
+    """
+    specs: list[Any] = []
+    for key in ("selected_factors", "factors", "alpha_metas"):
+        raw = config.get(key)
+        if isinstance(raw, list):
+            specs.extend(raw)
+        elif raw:
+            specs.append(raw)
+
+    alpha_ids: list[str] = []
+    for key in ("alpha_ids", "factor_ids", "alphas"):
+        raw = config.get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, str):
+            alpha_ids.append(raw)
+        else:
+            alpha_ids.extend(str(item) for item in raw)
+
+    if alpha_ids:
+        from src.factors.registry import get_default_registry
+
+        registry = get_default_registry()
+        for alpha_id in alpha_ids:
+            try:
+                specs.append(registry.get(alpha_id).meta)
+            except KeyError:
+                logger.warning("selected alpha_id %r is not registered; skipping", alpha_id)
+    return specs
+
+
+def _fund_columns_required(selected_factors: Iterable[Any]) -> list[str]:
+    """Collect requested ``fund:*`` panel columns from selected factors.
+
+    Args:
+        selected_factors: Factor metadata/spec objects.
+
+    Returns:
+        Stable, de-duplicated ``fund:*`` column names.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for spec in selected_factors:
+        for column in _columns_required_from_factor_spec(spec):
+            if not column.startswith(_FUND_PREFIX) or column in seen:
+                continue
+            seen.add(column)
+            out.append(column)
+    return out
+
+
+def _build_price_panel(data_map: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """Convert ``code -> OHLCV frame`` rows into the factor panel shape.
+
+    Args:
+        data_map: Backtest loader output.
+
+    Returns:
+        ``column -> dates x symbols`` panel for price columns present in the
+        data map.
+    """
+    panel: dict[str, pd.DataFrame] = {}
+    for column in _PRICE_PANEL_COLUMNS:
+        series_by_symbol = {
+            symbol: frame[column]
+            for symbol, frame in data_map.items()
+            if column in frame.columns
+        }
+        if series_by_symbol:
+            panel[column] = pd.DataFrame(series_by_symbol)
+    return panel
+
+
+def _nan_fundamental_frame(
+    index: pd.DatetimeIndex,
+    symbols: list[str],
+) -> pd.DataFrame:
+    """Build an all-NaN fundamental panel frame."""
+    return pd.DataFrame(float("nan"), index=index, columns=symbols)
+
+
+def _inject_fundamental_panel(
+    panel: dict[str, pd.DataFrame],
+    *,
+    symbols: list[str],
+    fund_columns: Iterable[str],
+    start: str,
+    end: str,
+    freq: str = "ttm",
+    pit: bool = True,
+    source: str = "auto",
+    index: pd.DatetimeIndex | None = None,
+) -> dict[str, pd.DataFrame]:
+    """Inject required fundamental fields into a factor panel.
+
+    Args:
+        panel: Existing factor panel keyed by column name.
+        symbols: Symbols to load.
+        fund_columns: Requested ``fund:*`` columns.
+        start: Start date string.
+        end: End date string.
+        freq: Fundamental frequency. Defaults to ``ttm``.
+        pit: Whether point-in-time loading is enforced.
+        source: Fundamental data source route.
+        index: Optional price index to align to. Defaults to ``panel["close"]``.
+
+    Returns:
+        The same panel dictionary with ``fund:<field>`` frames added.
+    """
+    fields = [column[len(_FUND_PREFIX):] for column in fund_columns if column.startswith(_FUND_PREFIX)]
+    fields = list(dict.fromkeys(fields))
+    if not fields:
+        return panel
+
+    price_index = index
+    if price_index is None:
+        close = panel.get("close")
+        price_index = close.index if close is not None else pd.DatetimeIndex([])
+
+    try:
+        from backtest.loaders.fundamentals_loader import load_fundamental_panel
+
+        loaded = load_fundamental_panel(
+            symbols=symbols,
+            fields=fields,
+            start=start,
+            end=end,
+            freq=freq,
+            pit=pit,
+            source=source,
+            index=price_index,
+        )
+    except Exception as exc:  # noqa: BLE001 - data-source failure must not kill backtest
+        logger.warning(
+            "fundamental panel load failed for fields=%s symbols=%s: %s; injecting NaN frames",
+            fields,
+            symbols,
+            exc,
+            exc_info=True,
+        )
+        loaded = {}
+
+    for field in fields:
+        frame = loaded.get(field)
+        if not isinstance(frame, pd.DataFrame):
+            frame = _nan_fundamental_frame(price_index, symbols)
+        else:
+            frame = frame.reindex(index=price_index, columns=symbols)
+        panel[f"{_FUND_PREFIX}{field}"] = frame
+    return panel
+
+
+def _project_panel_fields_to_data_map(
+    data_map: dict[str, pd.DataFrame],
+    panel: dict[str, pd.DataFrame],
+    fund_columns: Iterable[str],
+) -> dict[str, pd.DataFrame]:
+    """Copy injected panel fields back to per-symbol backtest frames."""
+    out = {symbol: frame.copy() for symbol, frame in data_map.items()}
+    for column in fund_columns:
+        frame = panel.get(column)
+        if frame is None:
+            continue
+        for symbol, symbol_frame in out.items():
+            if symbol in frame.columns:
+                symbol_frame[column] = frame[symbol].reindex(symbol_frame.index)
+            else:
+                symbol_frame[column] = float("nan")
+    return out
+
+
+def _maybe_inject_fundamentals_for_factor_panel(
+    data_map: dict[str, pd.DataFrame],
+    config: dict,
+) -> dict[str, pd.DataFrame]:
+    """Inject ``fund:*`` factor dependencies when selected factors request them."""
+    selected_factors = _selected_factor_specs(config)
+    fund_columns = _fund_columns_required(selected_factors)
+    if not fund_columns:
+        return data_map
+
+    panel = _build_price_panel(data_map)
+    close = panel.get("close")
+    price_index = close.index if close is not None else pd.DatetimeIndex([])
+    symbols = list(data_map)
+    _inject_fundamental_panel(
+        panel,
+        symbols=symbols,
+        fund_columns=fund_columns,
+        start=config.get("start_date", ""),
+        end=config.get("end_date", ""),
+        freq="ttm",
+        pit=True,
+        source="auto",
+        index=price_index,
+    )
+    return _project_panel_fields_to_data_map(data_map, panel, fund_columns)
 
 
 # --- Main entry ---
@@ -620,14 +706,6 @@ def main(run_dir: Path) -> None:
         config["codes"] = codes
         LoaderCls = _get_loader(source)
         loader = LoaderCls()
-        loader = _maybe_audited_loader(
-            loader,
-            config=config,
-            requested_source=source,
-            selected_source=source,
-            codes=codes,
-            interval=interval,
-        )
         data_map = loader.fetch(
             codes,
             config.get("start_date", ""),
@@ -635,7 +713,6 @@ def main(run_dir: Path) -> None:
             fields=config.get("extra_fields") or None,
             interval=interval,
         )
-        _attach_loader_audit_to_config(config, loader)
         if data_map and len(data_map) < len(codes):
             missing = set(codes) - set(data_map.keys())
             logger.warning(
@@ -643,7 +720,7 @@ def main(run_dir: Path) -> None:
                 source, len(data_map), len(codes), missing,
             )
         # Runtime fallback: try next sources in chain when primary returns empty
-        if not data_map and codes and not _audit_explicit_local(source, codes):
+        if not data_map and codes:
             market = _detect_market(codes[0])
             for fb_name in FALLBACK_CHAINS.get(market, []):
                 if fb_name == source or fb_name not in LOADER_REGISTRY:
@@ -652,20 +729,10 @@ def main(run_dir: Path) -> None:
                 if not fb_loader.is_available():
                     continue
                 fb_codes = _normalize_codes(codes, fb_name)
-                fb_loader = _maybe_audited_loader(
-                    fb_loader,
-                    config=config,
-                    requested_source=source,
-                    selected_source=fb_name,
-                    codes=fb_codes,
-                    interval=interval,
-                    fallback_chain=_audit_fallback_chain(source, codes),
-                )
                 data_map = fb_loader.fetch(
                     fb_codes, config.get("start_date", ""),
                     config.get("end_date", ""), interval=interval,
                 )
-                _attach_loader_audit_to_config(config, fb_loader)
                 if data_map:
                     logger.info("Runtime fallback: %s -> %s", source, fb_name)
                     source = fb_name
@@ -678,6 +745,7 @@ def main(run_dir: Path) -> None:
     if not data_map:
         print(json.dumps({"error": "No data fetched"}))
         sys.exit(1)
+    data_map = _maybe_inject_fundamentals_for_factor_panel(data_map, config)
 
     if source == "auto":
         config["_run_card_effective_sources"] = sorted(_group_codes_by_source(codes))
@@ -815,17 +883,7 @@ def _fetch_auto(codes: List[str], config: dict, interval: str = "1D") -> dict:
         src_name = getattr(loader, "name", "unknown")
         normalized_codes = _normalize_codes(market_codes, src_name)
         fields = config.get("extra_fields") if src_name == "tushare" else None
-        loader = _maybe_audited_loader(
-            loader,
-            config=config,
-            requested_source="auto",
-            selected_source=src_name,
-            codes=normalized_codes,
-            interval=interval,
-            fallback_chain=list(FALLBACK_CHAINS.get(market, [src_name])),
-        )
         result = loader.fetch(normalized_codes, start_date, end_date, fields=fields, interval=interval)
-        _attach_loader_audit_to_config(config, loader)
 
         # Runtime fallback: try remaining sources when primary returns empty
         if not result:
@@ -836,17 +894,7 @@ def _fetch_auto(codes: List[str], config: dict, interval: str = "1D") -> dict:
                 if not fb_loader.is_available():
                     continue
                 fb_codes = _normalize_codes(market_codes, fb_name)
-                fb_loader = _maybe_audited_loader(
-                    fb_loader,
-                    config=config,
-                    requested_source="auto",
-                    selected_source=fb_name,
-                    codes=fb_codes,
-                    interval=interval,
-                    fallback_chain=list(FALLBACK_CHAINS.get(market, [fb_name])),
-                )
                 result = fb_loader.fetch(fb_codes, start_date, end_date, interval=interval)
-                _attach_loader_audit_to_config(config, fb_loader)
                 if result:
                     logger.info("Runtime fallback: %s -> %s for %s", src_name, fb_name, market)
                     break

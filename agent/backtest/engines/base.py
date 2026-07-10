@@ -474,8 +474,11 @@ class BaseEngine(ABC):
                 config, equity_series, self.trades, self.initial_capital, bars_per_year,
             )
             m["validation"] = v_results
-            # Write validation.json artifact
+            # Write validation.json artifact. The artifacts dir is normally
+            # created by _write_artifacts() below (step 8), so ensure it exists
+            # here to avoid a FileNotFoundError when run_dir/artifacts is absent.
             v_path = run_dir / "artifacts" / "validation.json"
+            v_path.parent.mkdir(parents=True, exist_ok=True)
             v_path.write_text(json.dumps(v_results, indent=2, ensure_ascii=False), encoding="utf-8")
 
         # 8. Artifacts
@@ -485,13 +488,6 @@ class BaseEngine(ABC):
         )
 
         # 9. Trust Layer run card
-        try:
-            from src.reliability.quant.scorecard import write_backtest_scorecard_artifact
-
-            write_backtest_scorecard_artifact(config=config, metrics=m, run_dir=run_dir)
-        except Exception:  # noqa: BLE001
-            logger.exception("failed to generate quant reliability scorecard")
-
         from backtest.run_card import write_run_card
         write_run_card(
             run_dir,
@@ -500,8 +496,6 @@ class BaseEngine(ABC):
             data_sources=_run_card_data_sources(config, loader),
             strategy_path=run_dir / "code" / "signal_engine.py",
             warnings=config.get("content_filter_warnings") or None,
-            artifact_refs=config.get("_irr_artifact_refs") or None,
-            scorecard_refs=config.get("_quant_scorecard_refs") or None,
         )
 
         # Print scalar metrics (skip nested dicts for JSON compat)

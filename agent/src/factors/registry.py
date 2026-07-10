@@ -4,7 +4,6 @@ Design contract (frozen — referenced by W3 zoo-porting agents):
     AlphaMeta (pydantic, ``extra="forbid", frozen=True``) — see fields below
     Registry.list(zoo=None, theme=None, universe=None) -> list[str]
     Registry.get(alpha_id) -> Alpha
-    Registry.register(alpha, source_path=None) -> None
     Registry.compute(alpha_id, panel) -> pd.DataFrame
     Registry.health() -> dict   # {loaded, failed, errors}
     Registry.export_manifest() -> dict
@@ -36,7 +35,7 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from src.factors.base import Alpha
 
@@ -60,9 +59,29 @@ Theme = Literal[
     "leverage",
 ]
 
-PanelColumn = Literal["open", "high", "low", "close", "volume", "vwap", "amount"]
+_PRICE_COLS = {"open", "high", "low", "close", "volume", "vwap", "amount"}
+
+PanelColumn = str
 
 Universe = Literal["equity_us", "equity_cn", "equity_hk", "crypto", "futures"]
+
+
+def validate_columns_required(cols: list[str]) -> None:
+    """Validate required panel columns for alpha metadata.
+
+    Args:
+        cols: Declared panel columns from ``__alpha_meta__``.
+
+    Raises:
+        ValueError: If a column is neither a known price column nor a
+            ``fund:``-prefixed fundamental column.
+    """
+    for column in cols:
+        if column in _PRICE_COLS:
+            continue
+        if column.startswith("fund:"):
+            continue
+        raise ValueError(f"unknown panel column: {column}")
 
 
 class AlphaMeta(BaseModel):
@@ -79,9 +98,31 @@ class AlphaMeta(BaseModel):
     requires_sector: bool = False
     universe: list[Universe]
     frequency: list[str]
-    decay_horizon: int = Field(ge=0, le=60)
+    decay_horizon: int = Field(ge=0, le=512)
     min_warmup_bars: int = Field(ge=0)
     notes: str = ""
+
+    @field_validator("columns_required")
+    @classmethod
+    def validate_columns_required(cls, v: list[str]) -> list[str]:
+        """Validate factor panel dependencies.
+
+        Price columns are fixed, while fundamental fields are an open namespace
+        under the ``fund:`` prefix. The runtime loader decides whether a
+        particular fundamental field can be populated.
+
+        Args:
+            v: Declared panel columns.
+
+        Returns:
+            The validated column list.
+
+        Raises:
+            ValueError: If any column is outside the price set and the
+                ``fund:`` namespace.
+        """
+        validate_columns_required(v)
+        return v
 
 
 class SkipAlpha(Exception):
@@ -243,25 +284,6 @@ class Registry:
             raise KeyError(f"alpha_id {alpha_id!r} not in registry")
         return self._alphas[alpha_id]
 
-    def register(self, alpha: Alpha, *, source_path: Path | None = None) -> None:
-        """Register an alpha handle dynamically without changing compute semantics."""
-        if alpha.id in self._alphas:
-            raise RegistryError(f"{alpha.id}: duplicate alpha id")
-        self._alphas[alpha.id] = alpha
-        if source_path is not None:
-            py_path = Path(source_path)
-            try:
-                size = py_path.stat().st_size
-            except OSError as exc:
-                self._alphas.pop(alpha.id, None)
-                raise RegistryError(f"{alpha.id}: cannot stat source: {exc}") from exc
-            if size > _MAX_PY_BYTES:
-                self._alphas.pop(alpha.id, None)
-                raise RegistryError(
-                    f"{alpha.id}: source {size}B exceeds {_MAX_PY_BYTES}B cap"
-                )
-            self._py_paths[alpha.id] = py_path
-
     def get_source(self, alpha_id: str) -> str:
         """Return the raw .py source of a registered alpha (size-capped).
 
@@ -333,7 +355,7 @@ class Registry:
         return self._validate_output(alpha_id, result, panel)
 
     def _load_module(self, alpha: Alpha) -> ModuleType:
-        if not self._use_filesystem_loader or alpha.id not in self._py_paths:
+        if not self._use_filesystem_loader:
             return importlib.import_module(alpha.module_path)
         py_file = self._py_paths[alpha.id]
         cached = sys.modules.get(alpha.module_path)
