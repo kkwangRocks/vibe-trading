@@ -518,6 +518,34 @@ Open `http://localhost:8899`. Backend + frontend in one container.
 
 Docker publishes the backend on `127.0.0.1:8899` by default and runs the app as a non-root container user. If you intentionally expose the API beyond your own machine, set a strong `API_AUTH_KEY` and send `Authorization: Bearer <key>` from clients.
 
+**Nginx reverse proxy deployment:** keep Docker's default localhost-only bind (`127.0.0.1:8899:8899`), set a strong `API_AUTH_KEY` in `agent/.env`, restart the container, then open the public URL and enter the same value once in **Settings → Server API key**. The Web UI stores that key in the browser and sends it as `Authorization: Bearer <key>` for API requests.
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name vibe.example.com;
+
+    # ssl_certificate /path/to/fullchain.pem;
+    # ssl_certificate_key /path/to/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8899;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+}
+```
+
+If nginx runs in Docker on the same `sslweb` network as this compose file, use `proxy_pass http://vibe-trading:8899;` instead of `127.0.0.1`. Do not publish `8899` on `0.0.0.0` unless you also enforce `API_AUTH_KEY` and understand that the backend is directly reachable.
+
 > [!NOTE]
 > **Using Ollama with Docker:** the container reaches a host-side Ollama via `host.docker.internal`, not `localhost` (inside the container `localhost` is the container itself). `docker-compose.yml` defaults `OLLAMA_BASE_URL` to `http://host.docker.internal:11434`; export `OLLAMA_BASE_URL` (or set it in a top-level `.env`) to point elsewhere. This relies on the `host-gateway` mapping in `extra_hosts`, which requires **Docker Engine ≥ 20.10 / Compose v2** (provided automatically on Docker Desktop).
 

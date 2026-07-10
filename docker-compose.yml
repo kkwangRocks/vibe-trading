@@ -25,6 +25,10 @@ services:
         aliases:
           - vibe-trading
     volumes:
+      # Keep the same .env file visible inside the container for Settings pages
+      # and code paths that read /app/agent/.env directly. env_file still injects
+      # the variables into the process environment.
+      - ./agent/.env:/app/agent/.env:ro
       - vibe-runs:/app/agent/runs
       - vibe-sessions:/app/agent/sessions
       # User-level agent state: persistent memory, cross-session search index

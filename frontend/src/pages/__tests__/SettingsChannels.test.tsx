@@ -57,6 +57,10 @@ function llmSettings() {
 function dataSourceSettings() {
   return {
     tushare_token_configured: false,
+    kkwindb_base_url: "https://kkwindb.kkwang.wang:8443",
+    kkwindb_api_key_configured: false,
+    kkwindb_status: "unconfigured",
+    kkwindb_message: "KKWINDB_API_KEY is not configured.",
     baostock_supported: true,
     baostock_installed: true,
     baostock_message: "BaoStock available",

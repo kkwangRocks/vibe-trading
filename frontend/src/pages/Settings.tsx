@@ -273,6 +273,13 @@ export function Settings() {
   const tushareStatus = dataSettings.tushare_token_configured
     ? "Configured"
     : "Leave blank to keep the current token";
+  const kkwindbStatus = dataSettings.kkwindb_status || "unknown";
+  const kkwindbAvailable = kkwindbStatus === "healthy" || kkwindbStatus === "configured";
+  const kkwindbBadgeClass = kkwindbAvailable
+    ? "bg-success/10 text-success"
+    : kkwindbStatus === "unconfigured"
+      ? "bg-warning/10 text-warning"
+      : "bg-muted text-muted-foreground";
   const channelRows = channelStatus
     ? Object.entries(channelStatus.channels ?? {}).sort(([a], [b]) => a.localeCompare(b))
     : [];
@@ -633,20 +640,42 @@ export function Settings() {
             </button>
           </div>
 
-          <div className="rounded-md border bg-muted/20 p-4">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <span className="text-sm font-medium">{"BaoStock"}</span>
-              <span className={`rounded-full px-2 py-0.5 text-xs ${dataSettings.baostock_supported ? "bg-success/10 text-success" : "bg-warning/10 text-warning"}`}>
-                {dataSettings.baostock_supported ? "Loader available" : "No project loader"}
-              </span>
+          <div className="grid gap-3">
+            <div className="rounded-md border bg-muted/20 p-4">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <span className="text-sm font-medium">{"KKWinDB"}</span>
+                <span className={`rounded-full px-2 py-0.5 text-xs ${kkwindbBadgeClass}`}>
+                  {kkwindbAvailable ? "Available" : kkwindbStatus}
+                </span>
+              </div>
+              <div className="space-y-2 text-sm text-muted-foreground">
+                <p>{dataSettings.kkwindb_message || "KKWinDB status is unavailable."}</p>
+                <p>
+                  {dataSettings.kkwindb_api_key_configured
+                    ? "API key configured"
+                    : "API key not configured"}
+                </p>
+                {dataSettings.kkwindb_base_url ? (
+                  <p className="break-all font-mono text-xs">{dataSettings.kkwindb_base_url}</p>
+                ) : null}
+              </div>
             </div>
-            <div className="space-y-2 text-sm text-muted-foreground">
-              <p>{dataSettings.baostock_message}</p>
-              <p>
-                {dataSettings.baostock_installed
-                  ? "Python package installed"
-                  : "Python package not installed"}
-              </p>
+
+            <div className="rounded-md border bg-muted/20 p-4">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <span className="text-sm font-medium">{"BaoStock"}</span>
+                <span className={`rounded-full px-2 py-0.5 text-xs ${dataSettings.baostock_supported ? "bg-success/10 text-success" : "bg-warning/10 text-warning"}`}>
+                  {dataSettings.baostock_supported ? "Loader available" : "No project loader"}
+                </span>
+              </div>
+              <div className="space-y-2 text-sm text-muted-foreground">
+                <p>{dataSettings.baostock_message}</p>
+                <p>
+                  {dataSettings.baostock_installed
+                    ? "Python package installed"
+                    : "Python package not installed"}
+                </p>
+              </div>
             </div>
           </div>
         </div>
