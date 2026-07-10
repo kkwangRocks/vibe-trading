@@ -51,6 +51,10 @@ sse-starlette>=1.6.0
 # MCP Server
 fastmcp>=2.14.0
 
+# IM Channels (Feishu/Lark only)
+lark-oapi>=1.4.0
+qrcode>=7.4.2
+
 # Web Search
 ddgs>=6.0.0
 
