@@ -3,13 +3,19 @@ services:
     build: .
     expose:
       - "8899"
+    ports:
+      - "127.0.0.1:8899:8899"
     env_file:
       - agent/.env
     environment:
       - VIBE_TRADING_TRUST_DOCKER_LOOPBACK=1
-      - HTTP_PROXY=${HTTP_PROXY:-http://host.docker.internal:40809}
-      - HTTPS_PROXY=${HTTPS_PROXY:-http://host.docker.internal:40809}
-      - NO_PROXY=${NO_PROXY:-localhost,127.0.0.1,host.docker.internal,vibe-trading}
+      # Trust forwarded client addresses only from this host's Docker gateways.
+      - FORWARDED_ALLOW_IPS=172.22.0.1,172.21.0.1
+      # Windows proxy is reachable from Docker via the NUC LAN address.
+      # Pin these values so inherited shell proxies cannot point at container loopback.
+      - HTTP_PROXY=http://192.168.88.99:40809
+      - HTTPS_PROXY=http://192.168.88.99:40809
+      - NO_PROXY=localhost,127.0.0.1,::1,host.docker.internal,vibe-trading,192.168.88.99
       # Ollama runs on the host; from inside the container "localhost" is the
       # container itself, so default to reaching the host via host.docker.internal.
       # Override by exporting OLLAMA_BASE_URL (or setting it in a top-level .env)

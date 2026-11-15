@@ -82,6 +82,9 @@ agent/tests/test_e2e_*.py
 # Local working notes
 NOTES.md
 
+# Private environment backups
+.env.bak-*
+
 # Agent tool aliases (auto-generated mirror of CLAUDE.md)
 AGENTS.md
 
